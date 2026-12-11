@@ -2,7 +2,7 @@
 import ArticleLayout from '../../layouts/ArticleLayout.astro';
 import { getCollection, render, type CollectionEntry } from 'astro:content';
 import { countStars, formatDate, stripLeadingEmoji } from '../../lib/text';
-import { author, authorRef, toIsoDate } from '../../lib/seo';
+import { author, authorRef, isThinBook, toIsoDate } from '../../lib/seo';
 import RelatedBooks from '../../components/RelatedBooks.astro';
 
 export async function getStaticPaths() {
@@ -54,6 +54,7 @@ const jsonLd = [
   image={image}
   imageAspect="tall"
   jsonLd={jsonLd}
+  noindex={isThinBook(book.body)}
 >
   <div class="book-header">
     <div class="book-header-cover-wrap book-object">

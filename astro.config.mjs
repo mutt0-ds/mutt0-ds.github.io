@@ -7,6 +7,7 @@ import sitemap from '@astrojs/sitemap';
 import { unified } from '@astrojs/markdown-remark';
 import rehypeLinkIcons from './src/lib/rehype-link-icons.ts';
 import { slugify } from './src/lib/slugify.ts';
+import { isThinBook } from './src/lib/seo.ts';
 
 const SITE = 'https://mutto.fyi';
 
@@ -17,28 +18,54 @@ function listMarkdown(dir) {
     .map((f) => join(dir, f));
 }
 
-/** @param {string} file @returns {Record<string, any>} */
-function frontmatter(file) {
-  return parse(readFileSync(file, 'utf8').split(/^---\s*$/m)[1] ?? '') ?? {};
+/** @param {string} file */
+function readMarkdown(file) {
+  const [, fm = '', ...rest] = readFileSync(file, 'utf8').split(/^---\s*$/m);
+  /** @type {Record<string, any>} */
+  const data = parse(fm) ?? {};
+  return { data, body: rest.join('---') };
 }
 
 // Mirrors the URL logic in src/content.config.ts and the page routes.
-function buildLastmodMap() {
-  /** @type {Map<string, string>} */
-  const map = new Map();
+function buildSitemapData() {
+  /** @type {Map<string, Date>} */
+  const lastmod = new Map();
+  /** @type {Set<string>} */
+  const thinBooks = new Set();
+  /** @param {Date[]} dates */
+  const latest = (dates) => new Date(Math.max(...dates.map((d) => d.getTime())));
+
+  /** @type {Date[]} */
+  const postDates = [];
   for (const file of listMarkdown('src/content/posts')) {
-    const { lastmod, date } = frontmatter(file);
+    const { lastmod: updated, date, draft } = readMarkdown(file).data;
+    if (draft || !(updated ?? date)) continue;
     const id = relative('src/content/posts', file).replace(/\\/g, '/').replace(/\.md$/, '');
-    if (lastmod ?? date) map.set(`${SITE}/posts/${id}/`, lastmod ?? date);
+    const d = new Date(updated ?? date);
+    lastmod.set(`${SITE}/posts/${id}/`, d);
+    postDates.push(d);
   }
+
+  /** @type {Date[]} */
+  const bookDates = [];
   for (const file of listMarkdown('src/content/books')) {
-    const { slug, title, finished } = frontmatter(file);
-    if (finished) map.set(`${SITE}/books/${slug || slugify(String(title ?? ''))}/`, finished);
+    const { data, body } = readMarkdown(file);
+    const url = `${SITE}/books/${data.slug || slugify(String(data.title ?? ''))}/`;
+    if (isThinBook(body)) thinBooks.add(url);
+    if (data.finished) {
+      const d = new Date(data.finished);
+      lastmod.set(url, d);
+      bookDates.push(d);
+    }
   }
-  return map;
+
+  if (postDates.length) lastmod.set(`${SITE}/posts/`, latest(postDates));
+  if (bookDates.length) lastmod.set(`${SITE}/books/`, latest(bookDates));
+  lastmod.set(`${SITE}/`, latest([...postDates, ...bookDates]));
+  return { lastmod, thinBooks };
 }
 
-const lastmod = buildLastmodMap();
+const { lastmod, thinBooks } = buildSitemapData();
 
 // https://astro.build/config
 export default defineConfig({
@@ -46,11 +73,16 @@ export default defineConfig({
   trailingSlash: 'always',
   integrations: [
     sitemap({
-      // Tag pages are thin link lists; keeping them out of the sitemap focuses crawl budget.
-      filter: (page) => !page.startsWith(`${SITE}/tags/`),
+      // Tag pages and thin book notes are noindex; keeping them out focuses crawl budget on posts.
+      filter: (page) => !page.startsWith(`${SITE}/tags/`) && !thinBooks.has(page),
+      // Separate files so Search Console reports indexing per section.
+      chunks: {
+        posts: (item) => (item.url.startsWith(`${SITE}/posts/`) ? item : undefined),
+        books: (item) => (item.url.startsWith(`${SITE}/books/`) ? item : undefined),
+      },
       serialize(item) {
         const date = lastmod.get(item.url);
-        if (date) item.lastmod = new Date(date).toISOString();
+        if (date) item.lastmod = date.toISOString();
         return item;
       },
     }),
